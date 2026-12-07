@@ -6,10 +6,11 @@
 **A multiplier-free FPGA silicon retina whose spiking ON and OFF neurons regulate their own thresholds on chip**
 
 ![FPGA](https://img.shields.io/badge/FPGA-Artix--7%20XC7A35T-blue)
+![Zynq](https://img.shields.io/badge/SoC-Zynq--7020%20PYNQ--Z2-blue)
 ![HDL](https://img.shields.io/badge/HDL-Verilog-orange)
-![Tool](https://img.shields.io/badge/Vivado-2024.1-green)
+![Tool](https://img.shields.io/badge/Vivado-2024.1%20%7C%202023.2-green)
 ![Verification](https://img.shields.io/badge/RTL%20vs%20Python-bit--exact-brightgreen)
-![Board](https://img.shields.io/badge/Board-EDGE%20Artix--7-lightgrey)
+![Hardware](https://img.shields.io/badge/Real%20hardware-bit--exact%20on%20PYNQ--Z2-brightgreen)
 
 </div>
 
@@ -20,13 +21,15 @@
 2. [Why: the research gap](#2-why-the-research-gap)
 3. [What is new in HOMERA](#3-what-is-new-in-homera)
 4. [Architecture](#4-architecture)
-5. [Board system](#5-board-system-edge-artix-7)
+5. [Board system (EDGE Artix-7)](#5-board-system-edge-artix-7)
+   - 5A. [PYNQ-Z2 system and hardware results](#5a-pynq-z2-system-zynq-7020)
 6. [Verification](#6-verification-how-we-know-it-is-correct)
 7. [Results](#7-results)
 8. [Hardware cost](#8-hardware-cost)
 9. [Repository layout](#9-repository-layout)
 10. [Quick start](#10-quick-start)
 11. [Running on the board](#11-running-on-the-edge-artix-7-board)
+   - 11A. [Running on the PYNQ-Z2](#11a-running-on-the-pynq-z2)
 12. [Live app](#12-homera-live-app)
 13. [Limitations and future work](#13-limitations-and-future-work)
 14. [References](#14-references)
@@ -49,8 +52,8 @@ The two pathways also **forget at different speeds**, as they do in real retinas
 | **Input** | 8-bit grayscale video, 128×128, one pixel per clock |
 | **Output** | ON / OFF spikes per pixel, from leaky integrate-and-fire (LIF) neurons |
 | **Arithmetic** | shifts and adds only: **no multipliers, 0 DSP slices** |
-| **Target** | AMD/Xilinx Artix-7 `xc7a35tftg256-1` on the EDGE Artix-7 board, 50 MHz |
-| **Verification** | Verilog output is **bit-exact** with a Python golden model (every spike, every threshold) |
+| **Targets** | AMD/Xilinx Artix-7 `xc7a35tftg256-1` (EDGE board, UART + VGA) and Zynq-7020 `xc7z020clg400-1` (PYNQ-Z2, AXI DMA + Python), both 50 MHz |
+| **Verification** | Verilog output is **bit-exact** with a Python golden model (every spike, every threshold), in simulation **and on the real PYNQ-Z2 hardware** |
 
 ---
 
@@ -79,7 +82,7 @@ The starting point is the FPGA retina emulator of Phillip et al. [1]: a detailed
 | Event-rate control in sensors [2]–[4]; adaptive SNN filters [8] | **Separate ON and OFF controllers** plus **asymmetric leak**, with an ablation showing what each part contributes |
 | Floating-point or multiplier-heavy retina models | **Multiplier-free** fixed-point datapath: 418 LUTs, 0 DSPs |
 | Fidelity-only evaluation | **Downstream test**: digit accuracy under dim, low-contrast and noisy light |
-| — | A **bit-exact verification chain**: Python model = Vivado simulation = the FPGA board (golden test over UART) |
+| — | A **bit-exact verification chain**: Python model = Vivado simulation = real hardware (PYNQ-Z2 golden test: 40 frames, 64,666 spiking pixels, 0 mismatches) |
 
 ---
 
@@ -190,6 +193,66 @@ The VGA output (640×480) shows the input, the spikes, and the threshold bars. T
 | board → PC | `5A A5 84 'HOMERA' 80 01` | reply to ping |
 </details>
 
+
+---
+
+## 5A. PYNQ-Z2 system (Zynq-7020)
+
+On the PYNQ-Z2 the retina sits in the FPGA fabric (PL) and is driven from Python on the on-chip ARM processor (PS).
+The PC only shows the JupyterLab page in a browser; everything runs on the board.
+
+![PYNQ-Z2 system](docs/images/fig_pynq_system.png)
+
+| Part | What it does |
+|---|---|
+| `homera_axis.v` | AXI wrapper around the unchanged retina core: AXI-Stream in (8-bit pixels), AXI-Stream out (one byte `{ON, OFF}` per interior pixel, 126×126 per frame), 64-deep output FIFO, AXI-Lite registers |
+| AXI DMA | moves frames from DDR into HOMERA (MM2S) and spike maps back to DDR (S2MM); interrupts unused, the driver polls |
+| `homera_driver.py` | `HomeraFPGA` class: `frame()`, `batch()`, `reset()`, `status()` |
+| `homera_pynq.ipynb` | golden test, live demo with sliders and software twin, plots, speed test, saving results |
+
+<details>
+<summary><b>Register map (AXI-Lite)</b></summary>
+
+| Offset | Name | Meaning |
+|---|---|---|
+| 0x00 | CTRL | bit0 adapt, bit1 split, bit2 clear, bit31 soft reset |
+| 0x04 | FRAMES | frames processed since reset |
+| 0x08 | TH | `th_on` [11:0], `th_off` [27:16] |
+| 0x0C | COUNTS | `n_on` [14:0], `n_off` [30:16] of the last frame |
+| 0x10 | ID | `0x484F4D52` = "HOMR" |
+| 0x14 | VERSION | `0x00010000` |
+| 0x18 | SIZE | `{H, W}` = 128, 128 |
+| 0x1C | BATCH | frames per DMA transfer (TLAST after N frames) |
+</details>
+
+The Vivado block design built by `pynq/build_pynq.tcl`:
+
+![Block design](docs/images/fig_pynq_bd.png)
+
+### 5A.1 Results on the real board
+
+| Test | Result |
+|---|---|
+| **Golden test on hardware** (same 40-frame cat video as simulation, with mode switches and a clear) | **PASS**: 64,666 spiking pixels, every frame bit-exact |
+| Live demo, 240 frames across normal, dim, noisy, adapt off/on | **240 / 240 frames bit-exact** with the software twin |
+| Proof that the FPGA makes the spikes | ID register reads `HOMR`; hardware frame counter and thresholds match the display; after loading PYNQ's `base.bit`, `homera_0` is absent |
+| Throughput, 64 frames per DMA transfer | **1,052 frames/s** end-to-end (theoretical pixel-rate limit 50 MHz / 16,384 ≈ 3,050 frames/s) |
+| Throughput, one frame per Python call | 386 frames/s (per-call overhead ≈ 1.6 ms) |
+| Same model in NumPy on the ARM Cortex-A9 (650 MHz) | 29.9 frames/s, so the FPGA batch mode is **35× faster** |
+
+![PYNQ demo](docs/images/fig_pynq_demo.png)
+
+**A**: normal light, HOMERA settles at th 22/17. **B**: 30 % brightness with a fixed threshold: **zero spikes**.
+**C**: same dim scene, HOMERA lowers its thresholds to the floor (8) and the eyes, nose and fur come back.
+**D**: dim with noise σ = 4: the rate is restored, but at a low threshold noise fires as easily as edges (see Limitations).
+
+![PYNQ trace](docs/images/fig_pynq_trace.png)
+
+Hardware trace over 240 frames (grey = adapt off). Every adapt-off block drops to 0 spikes; turning adapt on restores the rate.
+When the light steps up about 3× (frame 180) the rate overshoots about 5× and is back in the band within about 8 frames.
+The threshold rises in steps of about 1/8 and falls in steps of about 1/16, so light adaptation is quicker per step than dark adaptation.
+ON and OFF settle at different thresholds (22 vs 17) because each pathway has its own controller and leak.
+
 ---
 
 ## 6. Verification: how we know it is correct
@@ -208,7 +271,10 @@ Both process the same input, and **every spike (frame, x, y, ON/OFF) and every t
 | Mutation check: wrong OFF leak injected on purpose | Icarus | caught at line 4 (the checker works) |
 | Board top: ping, reset, 3 frames over a 2 Mbaud UART | Icarus | PASS, bit-exact replies |
 | Live app vs. simulated board: golden test + live frames | Python | 40/40 and 460/460 bit-exact |
-| Real board golden test over UART | EDGE Artix-7 | *pending* |
+| Real hardware golden test, 40 frames over AXI DMA | **PYNQ-Z2 (Zynq-7020)** | **PASS: 64,666 spiking pixels identical** |
+| AXI wrapper TB: random input gaps and output back-pressure | Vivado xsim | PASS: 40 frames bit-exact |
+| Live demo on the board vs software twin | PYNQ-Z2 | 240 / 240 frames bit-exact |
+| Real board golden test over UART | EDGE Artix-7 | *pending (board not yet connected)* |
 
 ---
 
@@ -265,6 +331,22 @@ Vivado 2024.1, `xc7a35tftg256-1`, fully implemented.
 | Power (Vivado estimate) | 0.124 W | 0.110 W | — |
 | DRC | — | 0 violations | — |
 
+**PYNQ-Z2** (Vivado 2023.2, `xc7z020clg400-1`, fully implemented):
+
+| | HOMERA core + AXI wrapper | AXI DMA | Interconnects + reset | Whole overlay |
+|---|---|---|---|---|
+| LUTs | **557** (1.0 %) | 1,257 | 1,489 | 3,303 (6.2 %) |
+| Flip-flops | **411** (0.4 %) | 1,803 | 1,810 | 4,024 (3.8 %) |
+| LUTRAM | 20 (output FIFO) | 8 | 10 | 38 |
+| Block RAM (36 Kb) | **19.5** (13.9 %) | 2 | 0 | 21.5 (15.4 %) |
+| DSP slices | **0** | 0 | 0 | 0 |
+
+- Timing at 50 MHz: **met**, setup slack +3.951 ns, hold slack +0.031 ns, 0 failing endpoints of 11,730.
+- Power (vectorless, medium confidence): 1.424 W total, of which **1.256 W is the ARM processor system**; the PL logic adds about **31 mW** dynamic (BRAM 18, clocks 8, signals 3, logic 2 mW).
+- DRC: 0 errors; 4 warnings and 2 advisories, all inside the vendor AXI DMA IP (unused FIFO status nets, LUT-pin notices).
+- The AXI wrapper costs +139 LUTs and +134 FFs over the bare core.
+- BRAM limits the frame size: 38 bits of state per pixel means 320×240 fits (≈ 81 BRAM36 of 140), 640×480 does not.
+
 > The base paper's retina model is richer (Gaussian filters, contrast gain control).
 > The fair claim is *a simpler retina with on-chip self-regulation at a fraction of the resources*, not a better retina.
 
@@ -283,8 +365,9 @@ HOMERA_SNN_Neuromorphic_Retina/
 │   │   ├── homera_board_top.v    board top: UART protocol, demo generator, LEDs
 │   │   ├── homera_uart.v         UART RX/TX, run-time baud
 │   │   ├── homera_display.v      VGA 640x480 + 7-segment
+│   │   ├── homera_axis.v         AXI-Stream / AXI-Lite wrapper (PYNQ)
 │   │   └── homera_cat128.mem     built-in demo image
-│   ├── sim_1/new/            testbenches (neuron, ctrl, 32x32, 128x128, board)
+│   ├── sim_1/new/            testbenches (neuron, ctrl, 32x32, 128x128, board, axis)
 │   └── constrs_1/new/        homera_board.xdc (EDGE pins), homera_timing.xdc
 ├── Neuromorphic_SNN.xpr      Vivado project
 ├── scripts/                  setup_project / run_all_sims / run_reports / build_board / program_board (.tcl)
@@ -295,7 +378,17 @@ HOMERA_SNN_Neuromorphic_Retina/
 ├── check_board.py            check board replies against the model
 ├── exp_mnist.py, exp_video.py, exp_bits.py, make_figures.py   experiments
 ├── stimuli.py                image -> jittered video under lighting conditions
-├── homera_board_top.bit      ready-to-load bitstream
+├── homera_board_top.bit      ready-to-load bitstream (EDGE)
+├── pynq/                     PYNQ-Z2 version
+│   ├── build_pynq.tcl            one-command Vivado 2023.2 build (PS + DMA + HOMERA)
+│   ├── board_files/pynq-z2/      board definition (from XilinxBoardStore)
+│   ├── board/                    copy this folder to the board
+│   │   ├── homera.bit / homera.hwh   overlay
+│   │   ├── homera_driver.py          HomeraFPGA driver
+│   │   ├── homera_pynq.ipynb         notebook: golden test, live demo, speed test
+│   │   └── homera_model.py, stimuli.py, data/, golden/
+│   ├── make_notebook.py          regenerates the notebook
+│   └── README_PYNQ.md            step-by-step, troubleshooting
 ├── sim_data/                 golden test vectors (t32, t128)
 ├── data/                     MNIST copy, cat image
 ├── results/  reports/        experiment results, Vivado reports
@@ -352,6 +445,24 @@ The full step-by-step procedure and troubleshooting table are in [`HOMERA_Guide_
 
 ---
 
+## 11A. Running on the PYNQ-Z2
+1. Flash a PYNQ v3.0 image to the SD card, set the boot jumper to **SD**, connect Ethernet and power. Set the PC's Ethernet to a static IP `192.168.2.1`; the board is at `192.168.2.99`.
+2. Build the overlay in **Vivado 2023.2** (Tcl Console, about 10–15 minutes):
+   ```tcl
+   source C:/VivadoProjects/Neuromorphic_SNN/pynq/build_pynq.tcl
+   ```
+   It ends with `HOMERA PYNQ OVERLAY READY` and writes `pynq/board/homera.bit` and `homera.hwh`.
+3. Copy the folder to the board (password `xilinx`):
+   ```
+   scp -r pynq/board xilinx@192.168.2.99:/home/xilinx/jupyter_notebooks/homera
+   ```
+4. Open `http://192.168.2.99:9090/lab` → `homera/homera_pynq.ipynb` → **Run → Run All Cells**. Cell 2 must print `GOLDEN TEST: PASS`.
+5. Live demo: **Dim**, untick **Adapt**, **Run** (black); tick **Adapt**, **Run** (edges return).
+
+Details, register map and troubleshooting: [`pynq/README_PYNQ.md`](pynq/README_PYNQ.md).
+
+---
+
 ## 12. HOMERA Live app
 ```
 python homera_live.py
@@ -367,12 +478,15 @@ python homera_live.py
 ---
 
 ## 13. Limitations and future work
-- HOMERA **does not remove noise**. Under heavy noise it keeps the same quality with 6× fewer spikes. Pairing it with a spatio-temporal noise filter is the next step.
+- HOMERA **controls how many spikes fire, not which ones**. In dim, noisy scenes it restores the rate, but at a low threshold noise fires as easily as edges (PYNQ panel D). It does not remove noise; under heavy noise it keeps the same quality with 6× fewer spikes. A signal-aware controller or a spatio-temporal noise filter is the next step.
+- In very dim light the thresholds hit the floor `TH_MIN = 8` and the rate stays slightly below the band. The floor is deliberate: it stops the retina firing on pure noise.
 - After a noisy phase the threshold recovers slowly (about 12 frames). The recovery-speed vs. stability trade-off needs tuning.
 - The lighting changes are synthetic (gain, contrast and Gaussian noise on jittered still images). Real camera data (OV7670) is planned.
 - The readout is a linear classifier on spike counts, not a trained SNN. The claim is robustness, not state-of-the-art accuracy.
 - The retina is simpler than [1] (no contrast gain control stage).
-- Power figures are Vivado estimates, and the real-board golden test is pending.
+- Power figures are Vivado vectorless estimates, not measurements.
+- Hardware verification is done on the PYNQ-Z2; the EDGE Artix-7 UART golden test is still pending.
+- The per-pixel state in BRAM limits the frame size (640×480 would need external memory or fewer state bits).
 
 ---
 

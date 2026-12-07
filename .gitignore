@@ -32,3 +32,9 @@ Neuromorphic_SNN.srcs/sim_1/new/test_dont_touch_sim.v
 
 # Vivado incremental-synthesis checkpoints
 *.srcs/utils_1/
+
+# PYNQ build outputs
+pynq/vivado/
+pynq/board/results/
+.ipynb_checkpoints/
+.Xil/
